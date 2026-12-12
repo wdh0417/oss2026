@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#10141e">
+    <meta
+      name="description"
+      content="주제와 타깃을 입력하고 숏폼 영상 스크립트 초안을 만들어 보세요."
+    >
+    <title>ClipForge AI - 숏폼 스크립트 스튜디오</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./config.js"></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="ClipForge 홈">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span>ClipForge <span class="brand-light">AI</span></span>
+      </a>
+      <div class="topbar-status">
+        <span id="connection-status" class="connection-status" role="status">
+          API 연결 확인 중
+        </span>
+        <span id="experiment-status" class="experiment-status"></span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="intro">
+        <p class="eyebrow">SHORT-FORM SCRIPT STUDIO</p>
+        <h1>아이디어를<br><span>영상 스크립트로.</span></h1>
+        <p class="intro-copy">
+          주제와 시청자를 입력하면 후킹 문구부터 장면 구성, 게시 문구까지
+          한 번에 정리해 드립니다.
+        </p>
+      </section>
+
+      <section class="workspace" aria-label="스크립트 생성">
+        <form id="project-form" class="panel form-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">새 프로젝트</p>
+              <h2>어떤 영상을 만들까요?</h2>
+            </div>
+            <span class="step-number">01</span>
+          </div>
+
+          <label for="topic">영상 주제</label>
+          <textarea
+            id="topic"
+            name="topic"
+            maxlength="200"
+            placeholder="예: 집에서도 실패 없는 핸드드립 커피"
+            required
+            rows="3"
+          ></textarea>
+
+          <label for="target">주요 시청자</label>
+          <input
+            id="target"
+            name="target"
+            maxlength="120"
+            placeholder="예: 커피를 처음 내려보는 사람"
+            required
+          >
+
+          <label for="tone">영상 분위기</label>
+          <select id="tone" name="tone">
+            <option value="explanatory">쉽고 친절한 설명</option>
+            <option value="humor">가볍고 유쾌하게</option>
+            <option id="professional-tone-option" value="professional">
+              전문적이고 신뢰감 있게
+            </option>
+          </select>
+
+          <button id="generate-button" class="primary-button" type="submit">
+            <span>스크립트 만들기</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+          <p id="form-message" class="form-message" role="alert"></p>
+        </form>
+
+        <section id="result-panel" class="panel result-panel" aria-live="polite" hidden>
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">생성 결과</p>
+              <h2 id="result-topic">스크립트 초안</h2>
+            </div>
+            <span class="step-number">02</span>
+          </div>
+          <div id="script-content"></div>
+          <div class="copy-row">
+            <button id="copy-script" class="secondary-button" type="button" hidden>
+              스크립트 복사
+            </button>
+            <span id="copy-message" class="copy-message" role="status"></span>
+          </div>
+        </section>
+      </section>
+
+      <section id="recent-section" class="recent-section" aria-labelledby="recent-heading">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">WORKSPACE</p>
+            <h2 id="recent-heading">최근 프로젝트</h2>
+          </div>
+          <span id="project-count" class="project-count">0개</span>
+        </div>
+        <div id="project-list" class="project-list">
+          <p class="empty-state">아직 프로젝트가 없습니다. 첫 스크립트를 만들어 보세요.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>ClipForge AI</span>
+      <span id="analytics-status" class="analytics-status" role="status"></span>
+      <span>실험 ID: <code id="anonymous-user-id">연결 시 생성</code></span>
+      <span>생성된 초안은 게시 전에 검토해 주세요.</span>
+    </footer>
+  </body>
+</html>
