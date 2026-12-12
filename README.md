@@ -117,6 +117,56 @@ docker compose up --build
 - Dependabot은 매주 월요일(KST) Python, npm, GitHub Actions 업데이트를 관리하고 patch/minor 업데이트를 그룹화합니다. CI가 통과한 patch/minor 업데이트만 자동 병합 대상으로 하고 major 업데이트는 자동 병합하지 않습니다. GitHub 저장소에서 `main`의 필수 상태 검사를 브랜치 보호 규칙에 지정해야 자동 병합이 해당 검사를 기다립니다.
 - `Dependency security report`는 `npm audit`을 실행하고 GitHub Actions 요약 및 artifact로 결과를 남깁니다. Snyk 검사도 활성화하려면 저장소 Actions secret에 `SNYK_TOKEN`을 설정하세요. 취약점 발견이나 스캐너 오류는 워크플로 실패로 표시됩니다.
 
+## 프런트엔드 및 GCP 배포
+
+`frontend/`는 FastAPI에 연결되는 정적 ClipForge UI입니다. `Deploy ClipForge` 워크플로는 `main`에 푸시되면 백엔드 이미지를 Artifact Registry에 빌드·푸시하고 Cloud Run에 배포한 뒤 `/health`와 프로젝트·스크립트 생성 API를 확인합니다. 같은 워크플로가 GitHub Pages 프로덕션 사이트도 배포합니다.
+
+### GitHub Pages 및 PR 미리보기
+
+1. 저장소 **Settings → Pages → Build and deployment → Source**를 `GitHub Actions`로 설정합니다.
+2. `main`에 병합된 배포는 Pages 프로덕션 사이트를 갱신합니다.
+3. 저장소 내부 PR에는 `https://wdh0417.github.io/oss2026/pr-preview/pr-<번호>/` 미리보기가 게시되고, PR 댓글에 링크가 추가됩니다. PR을 닫으면 미리보기 파일이 정리됩니다.
+4. 포크 PR은 Pages 쓰기 권한을 부여하지 않으므로 미리보기를 배포하지 않습니다. PR 미리보기는 배포된 프로덕션 백엔드 URL을 사용하며, 첫 프로덕션 배포 전에는 백엔드 연결이 없을 수 있습니다.
+
+로컬에서 UI를 실행하려면 백엔드를 먼저 실행한 후 별도 터미널에서 다음 명령을 사용합니다.
+
+```powershell
+python tools/build_frontend.py --api-url http://localhost:8000 --output dist
+python -m http.server 8080 --directory dist
+```
+
+브라우저에서 `http://localhost:8080`을 엽니다. 로컬 백엔드는 기본적으로 이 origin을 허용하고, Cloud Run 배포는 GitHub Pages origin을 허용하도록 설정합니다. 다른 origin을 사용할 때는 백엔드의 `CORS_ORIGINS` 환경 변수에 쉼표로 구분해 지정하세요.
+
+### Cloud Run 자동 배포 설정
+
+Google Cloud에서 다음을 한 번 설정합니다.
+
+1. `run.googleapis.com`, `artifactregistry.googleapis.com`, `iamcredentials.googleapis.com`, `monitoring.googleapis.com` API를 활성화합니다.
+2. Artifact Registry에 Docker 형식의 `clipforge` 저장소를 만들고 Cloud Run과 같은 region에 둡니다. 예: `gcloud artifacts repositories create clipforge --repository-format=docker --location=asia-northeast3 --project=YOUR_GCP_PROJECT_ID`.
+3. GitHub Actions OIDC용 Workload Identity Federation provider와 서비스 계정을 구성합니다. 서비스 계정에는 Cloud Run 배포 권한, Artifact Registry writer, 배포 서비스 계정에 대한 `iam.serviceAccountUser` 권한을 부여하고, WIF principal은 이 저장소로 제한합니다. 서비스 계정 키는 만들거나 저장하지 않습니다.
+4. GitHub 저장소 **Settings → Secrets and variables → Actions → Variables**에 다음 변수를 추가합니다.
+   - `GCP_PROJECT_ID`: GCP 프로젝트 ID
+   - `GCP_REGION`: 예: `asia-northeast3`
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER`: `projects/.../locations/global/workloadIdentityPools/.../providers/...` 형식의 provider 리소스 이름
+   - `GCP_SERVICE_ACCOUNT`: 배포에 사용하는 서비스 계정 이메일
+5. `main`에 푸시하거나 Actions에서 `Deploy ClipForge`를 `main` 브랜치로 수동 실행합니다.
+
+배포는 Cloud Run startup/liveness probe를 `/health`에 연결하고 배포 후 실제 프로젝트 및 스크립트 API 호출을 검증합니다. Cloud Run은 요청 지표를 Cloud Monitoring에, 애플리케이션 로그를 Cloud Logging에 자동으로 보냅니다. 추가 가용성 점검과 5xx 알림 정책은 첫 Cloud Run 배포 후 다음과 같이 생성할 수 있습니다.
+
+```powershell
+gcloud auth application-default login
+$projectId = "YOUR_GCP_PROJECT_ID"
+$serviceUrl = gcloud run services describe clipforge-backend --project $projectId --region asia-northeast3 --format="value(status.url)"
+$cloudRunHost = ([uri]$serviceUrl).Host
+Set-Location infra\gcp\monitoring
+terraform init
+terraform apply "-var=project_id=$projectId" "-var=cloud_run_host=$cloudRunHost"
+```
+
+Terraform은 `/health`를 매분 확인하는 Cloud Monitoring uptime check와 3분 연속 가용성 저하 또는 5xx 응답에 대한 alert policy를 설정합니다. 알림을 이메일 등으로 전달하려면 `notification_channels` 변수에 Cloud Monitoring 알림 채널 리소스 이름을 전달하세요. 로그와 지표는 GCP Console의 **Cloud Run → 서비스 → Logs/Metrics** 및 **Monitoring → Alerting**에서 확인할 수 있습니다.
+
+**데이터 보존 주의:** 현재 백엔드는 SQLite 파일을 사용합니다. Cloud Run 인스턴스의 파일시스템은 영구 저장소가 아니며 인스턴스 간 공유되지 않으므로, 이 자동 배포는 데모·검증용입니다. 실제 사용자 데이터 보존이 필요하면 Cloud SQL 등 영구 데이터베이스로 이전해야 합니다.
+
 ## 시스템 구성
 
 ### 사용자 흐름
