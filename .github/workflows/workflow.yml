@@ -155,7 +155,7 @@ jobs:
 
       - name: Enable squash auto-merge for patch and minor updates
         if: contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'), steps.metadata.outputs.update-type)
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             await github.graphql(

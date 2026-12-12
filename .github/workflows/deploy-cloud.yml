@@ -267,7 +267,7 @@ jobs:
 
       - name: Add or update PR preview comment
         if: github.event_name == 'pull_request' && steps.publish.outputs.should_deploy == 'true'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PAGES_BASE_URL: ${{ steps.pages-config.outputs.base_url }}
           PR_ACTION: ${{ github.event.action }}
