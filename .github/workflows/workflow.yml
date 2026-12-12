@@ -1,4 +1,4 @@
-name: workflow
+name: CI, build and selective deployment
 
 on:
   push:
@@ -9,93 +9,74 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
-  lint_and_test:
-    name: Lint / Test (${{ matrix.python-version }} / ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+      deploy: ${{ steps.filter.outputs.deploy }}
+      ci: ${{ steps.filter.outputs.ci }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect changed paths
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            app:
+              - 'backend/**'
+              - 'dashboard/**'
+              - 'tools/**'
+              - 'assets/**'
+              - 'packages/**'
+              - 'README.md'
+              - 'metrics.yml'
+              - 'throughput.yml'
+              - 'requirements*.txt'
+              - 'Dockerfile'
+              - 'docker-compose.yml'
+            deploy:
+              - 'backend/**'
+              - 'dashboard/**'
+              - 'tools/**'
+              - 'assets/**'
+              - 'packages/**'
+              - 'README.md'
+              - 'metrics.yml'
+              - 'throughput.yml'
+              - 'requirements*.txt'
+              - 'Dockerfile'
+              - 'docker-compose.yml'
+            ci:
+              - '.github/**'
+              - 'tests/**'
+              - 'backend/**'
+              - 'requirements*.txt'
+
+  test:
+    name: Matrix test
+    needs: changes
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.ci == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ['3.10', '3.12']
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install lint tooling
-        shell: bash
-        run: python -m pip install --upgrade pip ruff -r requirements-dev.txt
-
-      - name: Lint project
-        shell: bash
-        run: ruff check .
-
-      - name: Run tests
-        shell: bash
-        run: |
-          python -m coverage run --source=backend.app -m unittest discover -s tests -v
-          python -m coverage report --fail-under=80
-
-  build:
-    name: Build artifact
-    needs: lint_and_test
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Create bundle
-        shell: bash
-        run: |
-          mkdir -p dist
-          python - <<'PY'
-          import os
-          import zipfile
-          root = os.getcwd()
-          output = os.path.join(root, 'dist', 'release-bundle.zip')
-          with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-              for folder in ('backend', 'dashboard', 'tools', 'assets'):
-                  if os.path.exists(folder):
-                      for dirpath, _, filenames in os.walk(folder):
-                          for filename in filenames:
-                              full = os.path.join(dirpath, filename)
-                              arc = os.path.relpath(full, root)
-                              zf.write(full, arc)
-              for filename in ('README.md', 'metrics.yml', 'throughput.yml', 'requirements.txt', 'Dockerfile'):
-                  if os.path.exists(filename):
-                      zf.write(filename, filename)
-          print(f'Created {output}')
-          PY
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-bundle
-          path: dist/release-bundle.zip
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/reusable-ci.yml
+    with:
+      os: ${{ matrix.os }}
+      python-version: ${{ matrix.python-version }}
 
   node_package:
     name: npm API client
     runs-on: ubuntu-latest
-
     defaults:
       run:
         working-directory: packages/clipforge-api-client
-
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -114,18 +95,57 @@ jobs:
       - name: Verify package archive
         run: npm pack --dry-run
 
+  build:
+    name: Build release bundle
+    needs: [changes, test, node_package]
+    if: needs.changes.outputs.app == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create bundle
+        shell: bash
+        run: |
+          mkdir -p dist
+          python - <<'PY'
+          import os
+          import zipfile
+
+          root = os.getcwd()
+          output = os.path.join(root, "dist", "release-bundle.zip")
+          with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for folder in ("backend", "dashboard", "tools", "assets", "packages"):
+                  if os.path.exists(folder):
+                      for dirpath, _, filenames in os.walk(folder):
+                          for filename in filenames:
+                              full = os.path.join(dirpath, filename)
+                              zf.write(full, os.path.relpath(full, root))
+              for filename in ("README.md", "metrics.yml", "throughput.yml", "requirements.txt", "requirements-dev.txt", "Dockerfile", "docker-compose.yml"):
+                  if os.path.exists(filename):
+                      zf.write(filename, filename)
+          print(f"Created {output}")
+          PY
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: dist/release-bundle.zip
+          if-no-files-found: error
+          retention-days: 7
+
   dependabot_auto_merge:
     name: Auto-merge safe Dependabot updates
     if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
     needs:
-      - lint_and_test
+      - test
       - build
       - node_package
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
-
     steps:
       - name: Read Dependabot update type
         id: metadata
@@ -150,10 +170,17 @@ jobs:
             );
 
   deploy:
-    name: Deploy artifact
-    needs: build
+    name: Deploy production bundle
+    needs: [changes, build, test, node_package]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.deploy == 'true' &&
+      needs.build.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.node_package.result == 'success'
     runs-on: ubuntu-latest
-
+    environment: production
     steps:
       - name: Download build artifact
         uses: actions/download-artifact@v4
@@ -161,20 +188,18 @@ jobs:
           name: release-bundle
           path: dist
 
-      - name: Deploy to target
+      - name: Deploy artifact
         env:
           DEPLOY_URL: ${{ secrets.DEPLOY_URL }}
           DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
         shell: bash
         run: |
-          if [ -n "$DEPLOY_URL" ] && [ -n "$DEPLOY_TOKEN" ]; then
-            echo "Deploying bundle to $DEPLOY_URL"
-            curl --fail --silent --show-error --retry 3 \
-              -X POST \
-              -H "Authorization: Bearer $DEPLOY_TOKEN" \
-              -F "file=@dist/release-bundle.zip" \
-              "$DEPLOY_URL"
-          else
-            echo "Deployment skipped: DEPLOY_URL and DEPLOY_TOKEN secrets are not configured."
-            echo "Artifact is available in Actions and can be downloaded manually."
+          if [[ -z "$DEPLOY_URL" || -z "$DEPLOY_TOKEN" ]]; then
+            echo "Deployment skipped: configure DEPLOY_URL and DEPLOY_TOKEN secrets."
+            exit 0
           fi
+          curl --fail --silent --show-error --retry 3 \
+            -X POST \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -F "file=@dist/release-bundle.zip" \
+            "$DEPLOY_URL"
