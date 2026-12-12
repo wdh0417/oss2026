@@ -165,9 +165,19 @@ terraform apply "-var=project_id=$projectId" "-var=cloud_run_host=$cloudRunHost"
 
 Terraform은 `/health`를 매분 확인하는 Cloud Monitoring uptime check와 3분 연속 가용성 저하 또는 5xx 응답에 대한 alert policy를 설정합니다. 알림을 이메일 등으로 전달하려면 `notification_channels` 변수에 Cloud Monitoring 알림 채널 리소스 이름을 전달하세요. 로그와 지표는 GCP Console의 **Cloud Run → 서비스 → Logs/Metrics** 및 **Monitoring → Alerting**에서 확인할 수 있습니다.
 
-**데이터 보존 주의:** 현재 백엔드는 SQLite 파일을 사용합니다. Cloud Run 인스턴스의 파일시스템은 영구 저장소가 아니며 인스턴스 간 공유되지 않으므로, 이 자동 배포는 데모·검증용입니다. 실제 사용자 데이터 보존이 필요하면 Cloud SQL 등 영구 데이터베이스로 이전해야 합니다.
+**데이터 보존 주의:** 기본 백엔드 저장소는 SQLite입니다. Cloud Run 인스턴스의 파일시스템은 영구 저장소가 아니며 인스턴스 간 공유되지 않으므로 SQLite 설정의 배포는 데모·검증용입니다. `DATABASE_URL`에 Cloud SQL for PostgreSQL 연결을 설정하면 프로젝트와 분석 이벤트를 영속 저장할 수 있습니다. SQLite에서 PostgreSQL로 기존 데이터를 자동 이전하지 않으므로 전환 전에 필요한 데이터는 별도로 이전하세요.
+
+2주 A/B 테스트를 Cloud Run에서 운영하려면 Cloud SQL Admin API를 활성화하고, Cloud SQL 인스턴스와 `clipforge` 데이터베이스를 먼저 준비하세요. Cloud Run runtime 서비스 계정에 `Cloud SQL Client` 및 `Secret Manager Secret Accessor` 권한을 부여합니다. GitHub Actions Variables에 `CLOUD_SQL_INSTANCE`(예: `project:asia-northeast3:instance`), `DATABASE_URL_SECRET`(Secret Manager secret ID), `CLOUD_RUN_SERVICE_ACCOUNT`(권한을 부여한 runtime 서비스 계정 이메일)을 모두 설정하고, 해당 Secret에 다음 형식의 PostgreSQL URL을 저장합니다. 비밀번호는 URL 인코딩해야 합니다.
+
+```text
+postgresql://clipforge:URL_ENCODED_PASSWORD@/clipforge?host=/cloudsql/PROJECT_ID:REGION:INSTANCE
+```
+
+`Deploy ClipForge`는 세 변수가 모두 설정되면 Cloud SQL 연결과 Secret의 `DATABASE_URL`을 Cloud Run에 연결하며, 일부만 설정되면 배포를 실패시킵니다. 설정되지 않으면 SQLite로 배포되므로 A/B 2주 운영을 시작하지 마세요. SQLite 모드는 로컬 개발·테스트용입니다.
 
 ## Feature Flags 및 A/B 테스트
+
+실험 가설, 실행 절차, 결과 기록은 [EXPERIMENT_RECORD.md](./EXPERIMENT_RECORD.md)에 관리합니다.
 
 백엔드는 `GET /api/client-config`에서 feature flag와 실험 variant를 반환합니다. 브라우저는 `localStorage`의 `clipforge_anonymous_user_id`에 UUID를 보관해 방문 간 동일한 익명 사용자를 식별합니다. 사용자 ID는 페이지 하단의 실험 ID에 표시되며 요청의 `X-ClipForge-User-ID` 헤더로 전달됩니다.
 
@@ -181,7 +191,26 @@ Terraform은 `/health`를 매분 확인하는 Cloud Monitoring uptime check와 3
 
 `script_result_layout` 실험은 `classic`(A)과 `scene_first`(B) 두 variant를 사용자 UUID·실험 이름·salt의 SHA-256 해시로 결정하므로 동일 사용자는 재방문·서버 재시작 후에도 같은 variant를 받습니다. `CLIPFORGE_EXPERIMENT_SCRIPT_RESULT_LAYOUT_ENABLED=false`로 끄면 모두 `classic`을 받습니다. 진행 중인 실험의 salt를 바꾸면 배정이 달라지므로, 새 실험 버전으로 분리할 때만 `CLIPFORGE_EXPERIMENT_SCRIPT_RESULT_LAYOUT_SALT`를 변경하세요.
 
-브라우저는 variant에 대해 `exposure` 이벤트를 한 번 기록하고, 스크립트 생성 성공 시 `conversion` 이벤트를 기록합니다. `POST /api/analytics/events`는 이벤트 ID 중복 제출을 멱등 처리하고 현재 사용자에게 배정된 variant와 맞지 않는 이벤트는 거부합니다. 이벤트는 `analytics_events` SQLite 테이블에 익명 UUID, 실험/variant, 이벤트 종류, 시각만 저장하며 프로젝트 내용은 저장하지 않습니다.
+브라우저는 variant에 대해 `exposure` 이벤트를 한 번 기록하고, 스크립트 생성 성공 시 `conversion` 이벤트를 기록합니다. `POST /api/analytics/events`는 이벤트 ID 중복 제출을 멱등 처리하고 현재 사용자에게 배정된 variant와 맞지 않는 이벤트는 거부합니다. 이벤트는 `analytics_events` 테이블에 익명 UUID, 실험/variant, 이벤트 종류, 시각만 저장하며 프로젝트 내용은 저장하지 않습니다. 기본 저장소는 로컬 SQLite이며 `DATABASE_URL`을 지정하면 PostgreSQL을 사용합니다.
+
+### LLM 페르소나 평가 및 2주 A/B 운영
+
+10개의 서로 다른 LLM 가상 페르소나가 각자 시나리오를 수행해 스크립트를 생성하고 평가하는 도구가 있습니다. 백엔드를 실행한 뒤 PowerShell에서 OpenAI 키를 환경 변수로 설정하고 실행합니다. 키를 저장소에 커밋하지 마세요. 기본 모델은 `gpt-4o-mini`이며 `OPENAI_MODEL` 또는 `--model`로 변경할 수 있습니다.
+
+```powershell
+$env:OPENAI_API_KEY = "<YOUR_OPENAI_API_KEY>"
+python -m tools.evaluate_personas --backend-url http://localhost:8000
+```
+
+결과는 `reports/persona-feedback-<UTC timestamp>.json`에 생성됩니다. 결과에는 persona별 시나리오, 배정 variant, 생성 스크립트, 평점·이유가 들어갑니다. 이는 LLM이 만든 **합성 피드백**이며 실제 사용자 10명의 의견으로 보고하면 안 됩니다. 합성 페르소나는 임시 프로젝트를 만들고 평가 후 삭제하며, 운영 A/B의 exposure/conversion 이벤트를 기록하지 않습니다. 실행당 페르소나별 OpenAI 평가 요청이 발생할 수 있습니다.
+
+실제 2주 운영에서는 실험 salt와 variant 설정을 고정하고, 실제 브라우저의 익명 사용자가 생성한 exposure 및 conversion 이벤트만 측정합니다. 실험 시작일·종료일을 UTC 기준으로 기록한 뒤 다음과 같이 고유 노출 사용자 기준 보고서를 생성합니다.
+
+```powershell
+python -m tools.report_ab_test --start-date YYYY-MM-DD --end-date YYYY-MM-DD --output reports/ab-test.json
+```
+
+보고서는 각 variant의 고유 노출 사용자 수, 고유 전환 사용자 수, 전환율, `scene_first`의 classic 대비 절대·상대 차이를 제공합니다. 비율은 0~1 값으로, `absolute_lift=0.05`는 전환율 5%p 상승을 뜻합니다. 결과는 기술통계이며 통계적 유의성을 주장하지 않습니다. 14일 미만 기간은 보고서에서 2주 미완료로 표시됩니다. 테스트 데이터는 `DATABASE_URL`로 지정한 PostgreSQL에 저장되며, SQLite 경로도 로컬 개발에서는 사용할 수 있습니다.
 
 이 사용자 ID는 로그인 계정이 아니라 브라우저가 만든 익명 식별자이며 클라이언트에서 변경할 수 있습니다. 따라서 feature flag는 UI rollout/실험 용도이고 인증·인가 또는 보안 제어에 사용하면 안 됩니다.
 

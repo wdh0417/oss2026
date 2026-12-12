@@ -38,6 +38,9 @@ jobs:
       GCP_REGION: ${{ vars.GCP_REGION }}
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+      DATABASE_URL_SECRET: ${{ vars.DATABASE_URL_SECRET }}
+      CLOUD_RUN_SERVICE_ACCOUNT: ${{ vars.CLOUD_RUN_SERVICE_ACCOUNT }}
 
     steps:
       - name: Check out repository
@@ -87,7 +90,7 @@ jobs:
           IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/clipforge/backend:${{ github.sha }}
         run: |
           set -euo pipefail
-          gcloud run deploy clipforge-backend \
+          deploy_args=(
             --project "$GCP_PROJECT_ID" \
             --region "$GCP_REGION" \
             --image "$IMAGE" \
@@ -100,8 +103,18 @@ jobs:
             --max 3 \
             --update-env-vars "CORS_ORIGINS=https://wdh0417.github.io" \
             --startup-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=5,failureThreshold=10" \
-            --liveness-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=10,failureThreshold=3" \
-            --quiet
+            --liveness-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=10,failureThreshold=3"
+          )
+          if [[ -n "$CLOUD_SQL_INSTANCE" || -n "$DATABASE_URL_SECRET" || -n "$CLOUD_RUN_SERVICE_ACCOUNT" ]]; then
+            if [[ -z "$CLOUD_SQL_INSTANCE" || -z "$DATABASE_URL_SECRET" || -z "$CLOUD_RUN_SERVICE_ACCOUNT" ]]; then
+              echo "::error::Set CLOUD_SQL_INSTANCE, DATABASE_URL_SECRET, and CLOUD_RUN_SERVICE_ACCOUNT together."
+              exit 1
+            fi
+            deploy_args+=(--add-cloudsql-instances "$CLOUD_SQL_INSTANCE")
+            deploy_args+=(--update-secrets "DATABASE_URL=${DATABASE_URL_SECRET}:latest")
+            deploy_args+=(--service-account "$CLOUD_RUN_SERVICE_ACCOUNT")
+          fi
+          gcloud run deploy clipforge-backend "${deploy_args[@]}" --quiet
 
           service_url="$(
             gcloud run services describe clipforge-backend \
