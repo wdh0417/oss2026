@@ -152,8 +152,8 @@ class FeatureFlagsApiTests(unittest.TestCase):
 
         with connect(self.database_path) as connection:
             count = connection.execute(
-                "SELECT COUNT(*) FROM analytics_events"
-            ).fetchone()[0]
+                "SELECT COUNT(*) AS event_count FROM analytics_events"
+            ).fetchone()["event_count"]
         self.assertEqual(count, 1)
 
 

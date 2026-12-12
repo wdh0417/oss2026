@@ -1,10 +1,11 @@
 import json
 import os
 import sqlite3
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response, status
@@ -35,7 +36,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
-def _project_from_row(row: sqlite3.Row) -> ProjectResponse:
+def _project_from_row(row: sqlite3.Row | Mapping[str, Any]) -> ProjectResponse:
     script = ScriptDraft.model_validate_json(row["script_json"]) if row["script_json"] else None
     return ProjectResponse(
         id=row["id"],
@@ -140,9 +141,10 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         with connect(request.app.state.database_path) as connection:
             result = connection.execute(
                 """
-                INSERT OR IGNORE INTO analytics_events
+                INSERT INTO analytics_events
                     (event_id, user_id, experiment_name, variant, event_type, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO NOTHING
                 """,
                 (
                     str(event.event_id),
