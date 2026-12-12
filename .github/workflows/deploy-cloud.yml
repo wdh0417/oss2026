@@ -158,9 +158,6 @@ jobs:
       pages: write
       id-token: write
       pull-requests: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     env:
       CLOUD_RUN_API_URL: ${{ needs.deploy_backend.outputs.service_url }}
 
