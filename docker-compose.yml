@@ -1,0 +1,12 @@
+services:
+  backend:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_PATH: /app/data/clipforge.db
+    volumes:
+      - clipforge-data:/app/data
+
+volumes:
+  clipforge-data:

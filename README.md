@@ -76,6 +76,47 @@ ClipForge AI는 사용자가 영상 주제를 입력하면 AI가 숏폼용 스�
 - GitHub Actions
 - Docker
 
+## Backend API (FastAPI)
+
+프로젝트 생성·조회·삭제와 템플릿 기반 스크립트 초안 생성을 제공하는 MVP 백엔드입니다. 초안 생성은 외부 AI API에 연결되지 않은 로컬 템플릿 방식이며, 결과를 게시 전에 검토해야 합니다. 프로젝트 데이터는 기본적으로 SQLite의 `data/clipforge.db`에 저장됩니다.
+
+### 로컬 실행
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn backend.app.main:app --reload
+```
+
+API 문서는 `http://localhost:8000/docs`, 상태 확인은 `http://localhost:8000/health`에서 볼 수 있습니다.
+Swagger UI 정적 파일은 백엔드가 로컬에서 제공하므로 문서 화면을 여는 데 외부 CDN 접속이 필요하지 않습니다.
+
+- `POST /api/projects`: `topic`, `target`, `tone`(`humor`, `explanatory`, `professional`)으로 프로젝트 생성
+- `GET /api/projects` 및 `GET /api/projects/{id}`: 프로젝트 조회
+- `POST /api/projects/{id}/generate`: 스크립트와 장면·자막·게시 문구 초안 생성
+- `DELETE /api/projects/{id}`: 프로젝트 삭제
+
+`DATABASE_PATH` 환경 변수로 SQLite 파일 위치를 바꿀 수 있습니다.
+
+### Docker 실행
+
+```powershell
+docker compose up --build
+```
+
+컨테이너는 8000번 포트에서 API를 제공하고 SQLite 데이터는 Compose 볼륨에 보존합니다.
+
+테스트와 린트는 `python -m pip install -r requirements-dev.txt` 후 `python -m unittest discover -s tests -v`와 `ruff check .`로 실행합니다.
+
+## 패키지·컨테이너 배포와 보안 자동화
+
+- npm API 클라이언트는 [`packages/clipforge-api-client`](packages/clipforge-api-client/README.md)에 있으며, 현재 버전은 `1.0.1`입니다.
+- npm 패키지는 `main`에 병합된 뒤 `npm-v1.0.1` 형식의 태그를 푸시하거나 `Publish npm package` 워크플로를 `main`에서 수동 실행하면 GitHub Packages에 게시됩니다.
+- Docker 워크플로는 PR에서 이미지를 빌드하고 API를 검증하며, `main` 푸시 또는 `v*` 태그에서 검증에 성공하면 `ghcr.io/wdh0417/oss2026-backend`로 푸시합니다.
+- Dependabot은 매주 월요일(KST) Python, npm, GitHub Actions 업데이트를 관리하고 patch/minor 업데이트를 그룹화합니다. CI가 통과한 patch/minor 업데이트만 자동 병합 대상으로 하고 major 업데이트는 자동 병합하지 않습니다. GitHub 저장소에서 `main`의 필수 상태 검사를 브랜치 보호 규칙에 지정해야 자동 병합이 해당 검사를 기다립니다.
+- `Dependency security report`는 `npm audit`을 실행하고 GitHub Actions 요약 및 artifact로 결과를 남깁니다. Snyk 검사도 활성화하려면 저장소 Actions secret에 `SNYK_TOKEN`을 설정하세요. 취약점 발견이나 스캐너 오류는 워크플로 실패로 표시됩니다.
+
 ## 시스템 구성
 
 ### 사용자 흐름

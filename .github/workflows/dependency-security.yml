@@ -1,0 +1,168 @@
+name: Dependency security report
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "packages/clipforge-api-client/**"
+      - ".github/workflows/dependency-security.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "packages/clipforge-api-client/**"
+      - ".github/workflows/dependency-security.yml"
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install package dependencies
+        working-directory: packages/clipforge-api-client
+        run: npm ci
+
+      - name: Run npm audit
+        id: npm-audit
+        working-directory: packages/clipforge-api-client
+        shell: bash
+        run: |
+          set +e
+          npm audit --json > "${GITHUB_WORKSPACE}/npm-audit.json"
+          result=$?
+          set -e
+          if [[ ! -s "${GITHUB_WORKSPACE}/npm-audit.json" ]]; then
+            echo '{"error":{"summary":"npm audit did not produce a JSON report"}}' > "${GITHUB_WORKSPACE}/npm-audit.json"
+          fi
+          echo "exit_code=${result}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run Snyk scan
+        id: snyk
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        working-directory: packages/clipforge-api-client
+        shell: bash
+        run: |
+          if [[ -z "${SNYK_TOKEN}" ]]; then
+            echo '{"status":"skipped","reason":"Configure the SNYK_TOKEN repository secret to enable Snyk."}' > "${GITHUB_WORKSPACE}/snyk-report.json"
+            echo "skipped=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          set +e
+          npx --yes snyk test --json-file-output="${GITHUB_WORKSPACE}/snyk-report.json"
+          result=$?
+          set -e
+          if [[ ! -s "${GITHUB_WORKSPACE}/snyk-report.json" ]]; then
+            echo '{"status":"failed","reason":"Snyk did not produce a JSON report"}' > "${GITHUB_WORKSPACE}/snyk-report.json"
+          fi
+          echo "skipped=false" >> "${GITHUB_OUTPUT}"
+          echo "exit_code=${result}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create security report
+        id: report
+        env:
+          NPM_AUDIT_EXIT_CODE: ${{ steps.npm-audit.outputs.exit_code }}
+          SNYK_SKIPPED: ${{ steps.snyk.outputs.skipped }}
+          SNYK_EXIT_CODE: ${{ steps.snyk.outputs.exit_code }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          audit = json.loads(Path("npm-audit.json").read_text(encoding="utf-8"))
+          audit_vulnerabilities = audit.get("metadata", {}).get("vulnerabilities", {})
+          audit_total = sum(audit_vulnerabilities.get(level, 0) for level in ("info", "low", "moderate", "high", "critical"))
+          snyk = json.loads(Path("snyk-report.json").read_text(encoding="utf-8"))
+          snyk_vulnerabilities = snyk.get("vulnerabilities", [])
+          snyk_skipped = os.environ.get("SNYK_SKIPPED") == "true"
+          audit_exit = int(os.environ.get("NPM_AUDIT_EXIT_CODE", "0"))
+          snyk_exit = os.environ.get("SNYK_EXIT_CODE")
+          scan_error = (
+              "error" in audit
+              or audit_exit not in (0, 1)
+              or (audit_exit == 1 and audit_total == 0)
+          )
+          if not snyk_skipped and snyk_exit is not None:
+              snyk_exit = int(snyk_exit)
+              scan_error = (
+                  scan_error
+                  or "error" in snyk
+                  or snyk_exit not in (0, 1)
+                  or (snyk_exit == 1 and not snyk_vulnerabilities)
+              )
+
+          lines = [
+              "# Dependency security report",
+              "",
+              f"- npm audit findings: {audit_total}",
+              "- npm audit severities: " + ", ".join(
+                  f"{level}={audit_vulnerabilities.get(level, 0)}"
+                  for level in ("info", "low", "moderate", "high", "critical")
+              ),
+              f"- Snyk findings: {'not scanned' if snyk_skipped else len(snyk_vulnerabilities)}",
+          ]
+          if snyk_skipped:
+              lines.append(f"- Snyk status: {snyk.get('reason', 'SNYK_TOKEN is not configured')}")
+          if audit_total:
+              lines.extend(["", "## npm audit details"])
+              for name, finding in audit.get("vulnerabilities", {}).items():
+                  lines.append(f"- `{name}` — {finding.get('severity', 'unknown')}")
+          if snyk_vulnerabilities:
+              lines.extend(["", "## Snyk details"])
+              for finding in snyk_vulnerabilities:
+                  lines.append(f"- {finding.get('title', finding.get('id', 'Unknown finding'))} — {finding.get('severity', 'unknown')}")
+          if scan_error:
+              lines.extend(["", "A scanner failed to complete. Check the workflow logs before treating this report as clean."])
+
+          report = "\n".join(lines) + "\n"
+          Path("security-report.md").write_text(report, encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(report)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"scan_error={'true' if scan_error else 'false'}\n")
+              output.write(f"has_findings={'true' if audit_total or snyk_vulnerabilities else 'false'}\n")
+          PY
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-security-report
+          path: |
+            security-report.md
+            npm-audit.json
+            snyk-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Fail when scanners could not complete
+        if: steps.report.outputs.scan_error == 'true'
+        run: |
+          echo "At least one security scanner failed. Review the uploaded report and workflow logs."
+          exit 1
+
+      - name: Fail when vulnerabilities are found
+        if: steps.report.outputs.has_findings == 'true'
+        run: |
+          echo "Security findings were detected. Review the uploaded dependency-security-report artifact."
+          exit 1
