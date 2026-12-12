@@ -4,16 +4,25 @@ import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from typing import Annotated
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 from swagger_ui_bundle import swagger_ui_path
 
 from backend.app.database import connect, initialize_database
+from backend.app.feature_flags import (
+    EXPERIMENT_NAME,
+    get_experiment_variant,
+    get_feature_flags,
+)
 from backend.app.schemas import (
+    ClientConfigResponse,
+    ExperimentEventCreate,
+    ExperimentEventResponse,
     HealthResponse,
     ProjectCreate,
     ProjectResponse,
@@ -70,7 +79,7 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cors_origins,
         allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-ClipForge-User-ID"],
     )
 
     app.mount(
@@ -94,6 +103,87 @@ def create_app(database_path: Path | None = None) -> FastAPI:
         with connect(request.app.state.database_path) as connection:
             connection.execute("SELECT 1")
         return HealthResponse(status="ok")
+
+    @app.get(
+        "/api/client-config",
+        response_model=ClientConfigResponse,
+        tags=["configuration"],
+    )
+    def client_config(
+        user_id: Annotated[UUID, Header(alias="X-ClipForge-User-ID")],
+    ) -> ClientConfigResponse:
+        return ClientConfigResponse(
+            feature_flags=get_feature_flags(user_id),
+            experiments={EXPERIMENT_NAME: get_experiment_variant(user_id)},
+        )
+
+    @app.post(
+        "/api/analytics/events",
+        response_model=ExperimentEventResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["analytics"],
+    )
+    def record_experiment_event(
+        event: ExperimentEventCreate,
+        request: Request,
+        response: Response,
+        user_id: Annotated[UUID, Header(alias="X-ClipForge-User-ID")],
+    ) -> ExperimentEventResponse:
+        assigned_variant = get_experiment_variant(user_id)
+        if event.variant != assigned_variant:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Submitted variant does not match the user's assignment.",
+            )
+
+        created_at = _utc_now()
+        with connect(request.app.state.database_path) as connection:
+            result = connection.execute(
+                """
+                INSERT OR IGNORE INTO analytics_events
+                    (event_id, user_id, experiment_name, variant, event_type, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(event.event_id),
+                    str(user_id),
+                    event.experiment_name,
+                    event.variant,
+                    event.event_type,
+                    created_at,
+                ),
+            )
+            created = result.rowcount == 1
+            if not created:
+                existing = connection.execute(
+                    """
+                    SELECT user_id, experiment_name, variant, event_type
+                    FROM analytics_events
+                    WHERE event_id = ?
+                    """,
+                    (str(event.event_id),),
+                ).fetchone()
+                if existing is None or (
+                    existing["user_id"],
+                    existing["experiment_name"],
+                    existing["variant"],
+                    existing["event_type"],
+                ) != (
+                    str(user_id),
+                    event.experiment_name,
+                    event.variant,
+                    event.event_type,
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Event ID has already been used for a different event.",
+                    )
+            connection.commit()
+
+        response.status_code = (
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        )
+        return ExperimentEventResponse(event_id=event.event_id, created=created)
 
     @app.post(
         "/api/projects",

@@ -19,9 +19,12 @@
         <span class="brand-mark" aria-hidden="true">C</span>
         <span>ClipForge <span class="brand-light">AI</span></span>
       </a>
-      <span id="connection-status" class="connection-status" role="status">
-        API 연결 확인 중
-      </span>
+      <div class="topbar-status">
+        <span id="connection-status" class="connection-status" role="status">
+          API 연결 확인 중
+        </span>
+        <span id="experiment-status" class="experiment-status"></span>
+      </div>
     </header>
 
     <main class="layout">
@@ -67,7 +70,9 @@
           <select id="tone" name="tone">
             <option value="explanatory">쉽고 친절한 설명</option>
             <option value="humor">가볍고 유쾌하게</option>
-            <option value="professional">전문적이고 신뢰감 있게</option>
+            <option id="professional-tone-option" value="professional">
+              전문적이고 신뢰감 있게
+            </option>
           </select>
 
           <button id="generate-button" class="primary-button" type="submit">
@@ -86,10 +91,16 @@
             <span class="step-number">02</span>
           </div>
           <div id="script-content"></div>
+          <div class="copy-row">
+            <button id="copy-script" class="secondary-button" type="button" hidden>
+              스크립트 복사
+            </button>
+            <span id="copy-message" class="copy-message" role="status"></span>
+          </div>
         </section>
       </section>
 
-      <section class="recent-section" aria-labelledby="recent-heading">
+      <section id="recent-section" class="recent-section" aria-labelledby="recent-heading">
         <div class="section-heading">
           <div>
             <p class="eyebrow">WORKSPACE</p>
@@ -105,6 +116,8 @@
 
     <footer>
       <span>ClipForge AI</span>
+      <span id="analytics-status" class="analytics-status" role="status"></span>
+      <span>실험 ID: <code id="anonymous-user-id">연결 시 생성</code></span>
       <span>생성된 초안은 게시 전에 검토해 주세요.</span>
     </footer>
   </body>

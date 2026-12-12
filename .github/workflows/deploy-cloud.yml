@@ -98,7 +98,7 @@ jobs:
             --cpu 1 \
             --min 0 \
             --max 3 \
-            --set-env-vars "CORS_ORIGINS=https://wdh0417.github.io" \
+            --update-env-vars "CORS_ORIGINS=https://wdh0417.github.io" \
             --startup-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=5,failureThreshold=10" \
             --liveness-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=10,failureThreshold=3" \
             --quiet

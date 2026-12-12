@@ -83,6 +83,18 @@ select {
   width: 7px;
 }
 
+.topbar-status {
+  align-items: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.experiment-status {
+  color: #78859b;
+  font-size: 10px;
+}
+
 .connection-status[data-state="connected"]::before {
   background: var(--accent);
   box-shadow: 0 0 10px rgb(166 243 107 / 55%);
@@ -253,6 +265,42 @@ select:focus {
 .primary-button:disabled {
   cursor: wait;
   opacity: 0.6;
+}
+
+.copy-row {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 12px;
+  padding-top: 16px;
+}
+
+.secondary-button {
+  background: #222c3b;
+  border: 1px solid #39465b;
+  border-radius: 8px;
+  color: #e8ebf2;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 10px 13px;
+}
+
+.secondary-button:hover {
+  border-color: var(--accent);
+}
+
+.copy-message {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.analytics-status {
+  color: #ff9a9a;
+}
+
+.analytics-status:empty {
+  display: none;
 }
 
 .form-message {

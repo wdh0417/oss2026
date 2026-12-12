@@ -167,6 +167,26 @@ Terraform은 `/health`를 매분 확인하는 Cloud Monitoring uptime check와 3
 
 **데이터 보존 주의:** 현재 백엔드는 SQLite 파일을 사용합니다. Cloud Run 인스턴스의 파일시스템은 영구 저장소가 아니며 인스턴스 간 공유되지 않으므로, 이 자동 배포는 데모·검증용입니다. 실제 사용자 데이터 보존이 필요하면 Cloud SQL 등 영구 데이터베이스로 이전해야 합니다.
 
+## Feature Flags 및 A/B 테스트
+
+백엔드는 `GET /api/client-config`에서 feature flag와 실험 variant를 반환합니다. 브라우저는 `localStorage`의 `clipforge_anonymous_user_id`에 UUID를 보관해 방문 간 동일한 익명 사용자를 식별합니다. 사용자 ID는 페이지 하단의 실험 ID에 표시되며 요청의 `X-ClipForge-User-ID` 헤더로 전달됩니다.
+
+현재 flag는 `project_history`, `script_copy`, `professional_tone` 세 가지이며 모두 기본 활성화되어 기존 UI 동작을 유지합니다. 각 flag는 다음 환경 변수로 제어합니다.
+
+- `CLIPFORGE_FEATURE_<NAME>_ENABLED`: 전역 활성화 여부 (`true`/`false`)
+- `CLIPFORGE_FEATURE_<NAME>_TARGET_USERS`: 전역 비활성화 시에도 활성화할 UUID 목록(쉼표 구분)
+- `CLIPFORGE_FEATURE_<NAME>_EXCLUDED_USERS`: 전역 활성화 상태와 관계없이 비활성화할 UUID 목록
+
+예를 들어 `CLIPFORGE_FEATURE_SCRIPT_COPY_ENABLED=false`와 `CLIPFORGE_FEATURE_SCRIPT_COPY_TARGET_USERS=<UUID>`를 지정하면 해당 사용자에게만 복사 기능이 활성화됩니다. 제외 목록은 대상 목록보다 우선합니다. 잘못된 bool 값이나 UUID는 기본값으로 묵살하지 않고 API 오류로 드러납니다.
+
+`script_result_layout` 실험은 `classic`(A)과 `scene_first`(B) 두 variant를 사용자 UUID·실험 이름·salt의 SHA-256 해시로 결정하므로 동일 사용자는 재방문·서버 재시작 후에도 같은 variant를 받습니다. `CLIPFORGE_EXPERIMENT_SCRIPT_RESULT_LAYOUT_ENABLED=false`로 끄면 모두 `classic`을 받습니다. 진행 중인 실험의 salt를 바꾸면 배정이 달라지므로, 새 실험 버전으로 분리할 때만 `CLIPFORGE_EXPERIMENT_SCRIPT_RESULT_LAYOUT_SALT`를 변경하세요.
+
+브라우저는 variant에 대해 `exposure` 이벤트를 한 번 기록하고, 스크립트 생성 성공 시 `conversion` 이벤트를 기록합니다. `POST /api/analytics/events`는 이벤트 ID 중복 제출을 멱등 처리하고 현재 사용자에게 배정된 variant와 맞지 않는 이벤트는 거부합니다. 이벤트는 `analytics_events` SQLite 테이블에 익명 UUID, 실험/variant, 이벤트 종류, 시각만 저장하며 프로젝트 내용은 저장하지 않습니다.
+
+이 사용자 ID는 로그인 계정이 아니라 브라우저가 만든 익명 식별자이며 클라이언트에서 변경할 수 있습니다. 따라서 feature flag는 UI rollout/실험 용도이고 인증·인가 또는 보안 제어에 사용하면 안 됩니다.
+
+로컬 실행에서는 백엔드를 시작하기 전에 PowerShell에서 `$env:CLIPFORGE_FEATURE_SCRIPT_COPY_ENABLED = "false"`처럼 설정할 수 있습니다. 특정 사용자만 허용하려면 페이지 하단의 실험 ID를 복사해 `CLIPFORGE_FEATURE_SCRIPT_COPY_TARGET_USERS`에 지정하세요. Cloud Run은 `gcloud run services update clipforge-backend --project $projectId --region $region --update-env-vars "CLIPFORGE_FEATURE_SCRIPT_COPY_ENABLED=false,CLIPFORGE_FEATURE_SCRIPT_COPY_TARGET_USERS=$targetUserId"`처럼 변경할 수 있습니다. 배포 워크플로도 `--update-env-vars`를 사용해 별도로 설정한 flag 환경 변수를 보존합니다.
+
 ## 시스템 구성
 
 ### 사용자 흐름
