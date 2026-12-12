@@ -175,7 +175,7 @@ jobs:
 
       - name: Set up Python
         if: github.event_name != 'pull_request' || github.event.action != 'closed'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
