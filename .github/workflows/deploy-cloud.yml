@@ -1,0 +1,297 @@
+name: Deploy ClipForge
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - closed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clipforge-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy_backend:
+    name: Build and deploy backend to Cloud Run
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      service_url: ${{ steps.deploy.outputs.service_url }}
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in GCP_PROJECT_ID GCP_REGION GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Set the GitHub Actions variable ${name} before deploying."
+              exit 1
+            fi
+          done
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure Artifact Registry authentication
+        shell: bash
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/clipforge/backend:${{ github.sha }}
+            ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/clipforge/backend:latest
+
+      - name: Deploy Cloud Run service and verify health
+        id: deploy
+        shell: bash
+        env:
+          IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/clipforge/backend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gcloud run deploy clipforge-backend \
+            --project "$GCP_PROJECT_ID" \
+            --region "$GCP_REGION" \
+            --image "$IMAGE" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 8000 \
+            --memory 512Mi \
+            --cpu 1 \
+            --min 0 \
+            --max 3 \
+            --set-env-vars "CORS_ORIGINS=https://wdh0417.github.io" \
+            --startup-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=5,failureThreshold=10" \
+            --liveness-probe "httpGet.path=/health,httpGet.port=8000,timeoutSeconds=2,periodSeconds=10,failureThreshold=3" \
+            --quiet
+
+          service_url="$(
+            gcloud run services describe clipforge-backend \
+              --project "$GCP_PROJECT_ID" \
+              --region "$GCP_REGION" \
+              --format='value(status.url)'
+          )"
+          if [[ -z "$service_url" ]]; then
+            echo "::error::Cloud Run did not return a service URL."
+            exit 1
+          fi
+
+          for attempt in {1..12}; do
+            if curl --fail --silent --show-error "${service_url}/health"; then
+              break
+            fi
+            if [[ "$attempt" == "12" ]]; then
+              echo "::error::Cloud Run health check did not succeed."
+              exit 1
+            fi
+            sleep 5
+          done
+
+          project_id="$(
+            curl --fail --silent --show-error \
+              -H "Content-Type: application/json" \
+              -d '{"topic":"Cloud Run smoke test","target":"creators","tone":"explanatory"}' \
+              "${service_url}/api/projects" \
+              | python -c "import json, sys; print(json.load(sys.stdin)['id'])"
+          )"
+          trap 'curl --fail --silent --show-error -X DELETE "${service_url}/api/projects/${project_id}" >/dev/null || true' EXIT
+          draft="$(
+            curl --fail --silent --show-error -X POST \
+              "${service_url}/api/projects/${project_id}/generate"
+          )"
+          python -c "import json, sys; assert len(json.loads(sys.argv[1])['script']['scenes']) == 3" "$draft"
+          echo "service_url=$service_url" >> "$GITHUB_OUTPUT"
+
+  deploy_pages:
+    name: Publish production site or PR preview
+    needs: deploy_backend
+    if: >-
+      always() &&
+      (
+        ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/main' &&
+          needs.deploy_backend.result == 'success') ||
+        (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.deploy_backend.result == 'skipped')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+      pull-requests: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      CLOUD_RUN_API_URL: ${{ needs.deploy_backend.outputs.service_url }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        id: pages-config
+
+      - name: Set up Python
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore Pages site and determine API URL
+        id: site
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          pages_dir="${RUNNER_TEMP}/pages-branch"
+          remote_branch="$(git ls-remote --heads origin refs/heads/gh-pages)"
+
+          if [[ -n "$remote_branch" ]]; then
+            git fetch origin refs/heads/gh-pages:refs/remotes/origin/gh-pages
+            git worktree add -B gh-pages "$pages_dir" refs/remotes/origin/gh-pages
+          elif [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" ]]; then
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            git worktree add --detach "$pages_dir" HEAD
+            git -C "$pages_dir" switch --orphan gh-pages
+          fi
+
+          api_url="$CLOUD_RUN_API_URL"
+          if [[ "$EVENT_NAME" == "pull_request" && -z "$api_url" && -f "$pages_dir/clipforge-api-url.txt" ]]; then
+            IFS= read -r api_url < "$pages_dir/clipforge-api-url.txt"
+          fi
+          echo "api_url=$api_url" >> "$GITHUB_OUTPUT"
+          echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend
+        if: steps.site.outputs.should_deploy == 'true' && (github.event_name != 'pull_request' || github.event.action != 'closed')
+        shell: bash
+        env:
+          API_URL: ${{ steps.site.outputs.api_url }}
+        run: |
+          python tools/build_frontend.py \
+            --api-url "$API_URL" \
+            --output "${RUNNER_TEMP}/clipforge-dist"
+
+      - name: Update Pages branch
+        id: publish
+        if: steps.site.outputs.should_deploy == 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          API_URL: ${{ steps.site.outputs.api_url }}
+        run: |
+          set -euo pipefail
+          pages_dir="${RUNNER_TEMP}/pages-branch"
+
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" ]]; then
+            rm -rf "$pages_dir/pr-preview/pr-${PR_NUMBER}"
+          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+            preview_dir="$pages_dir/pr-preview/pr-${PR_NUMBER}"
+            mkdir -p "$preview_dir"
+            rsync -a --delete "${RUNNER_TEMP}/clipforge-dist/" "$preview_dir/"
+          else
+            rsync -a --delete --exclude='/.git' --exclude='/pr-preview/' \
+              "${RUNNER_TEMP}/clipforge-dist/" "$pages_dir/"
+            printf '%s\n' "$API_URL" > "$pages_dir/clipforge-api-url.txt"
+          fi
+
+          git -C "$pages_dir" add -A
+          if ! git -C "$pages_dir" diff --cached --quiet; then
+            git -C "$pages_dir" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Update Pages site for ${GITHUB_SHA}"
+            git -C "$pages_dir" push origin HEAD:gh-pages
+          fi
+
+          echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Pages artifact
+        if: steps.publish.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages-branch
+
+      - name: Deploy Pages artifact
+        id: deployment
+        if: steps.publish.outputs.should_deploy == 'true'
+        uses: actions/deploy-pages@v4
+
+      - name: Add or update PR preview comment
+        if: github.event_name == 'pull_request' && steps.publish.outputs.should_deploy == 'true'
+        uses: actions/github-script@v7
+        env:
+          PAGES_BASE_URL: ${{ steps.pages-config.outputs.base_url }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const marker = "<!-- clipforge-preview -->";
+            const previewUrl =
+              `${process.env.PAGES_BASE_URL.replace(/\/+$/, "")}/pr-preview/pr-${process.env.PR_NUMBER}/`;
+            const body = process.env.PR_ACTION === "closed"
+              ? `${marker}\nClipForge PR preview removed.`
+              : `${marker}\nClipForge PR preview: [Open preview](${previewUrl})`;
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.PR_NUMBER);
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find((comment) => comment.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: existing.id, body,
+              });
+            } else if (process.env.PR_ACTION !== "closed") {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }

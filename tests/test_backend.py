@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -82,6 +84,39 @@ class BackendApiTests(unittest.TestCase):
 
         self.assertEqual(deleted.status_code, 204)
         self.assertEqual(self.client.get(f"/api/projects/{project_id}").status_code, 404)
+
+    def test_cors_allows_configured_frontend_origin(self):
+        with patch.dict(os.environ, {"CORS_ORIGINS": "https://wdh0417.github.io"}):
+            client = TestClient(create_app(Path(self.temp_dir.name) / "cors.db"))
+
+        response = client.options(
+            "/api/projects",
+            headers={
+                "Origin": "https://wdh0417.github.io",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers["access-control-allow-origin"],
+            "https://wdh0417.github.io",
+        )
+
+    def test_cors_does_not_allow_unconfigured_origin(self):
+        with patch.dict(os.environ, {"CORS_ORIGINS": "https://wdh0417.github.io"}):
+            client = TestClient(create_app(Path(self.temp_dir.name) / "cors.db"))
+
+        response = client.options(
+            "/api/projects",
+            headers={
+                "Origin": "https://attacker.example",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+
+        self.assertNotIn("access-control-allow-origin", response.headers)
 
 
 if __name__ == "__main__":
