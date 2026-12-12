@@ -26,7 +26,7 @@ jobs:
     name: Build and deploy backend to Cloud Run
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -160,7 +160,6 @@ jobs:
       always() &&
       (
         ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          github.ref == 'refs/heads/main' &&
           needs.deploy_backend.result == 'success') ||
         (github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
@@ -172,9 +171,6 @@ jobs:
       pages: write
       id-token: write
       pull-requests: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     env:
       CLOUD_RUN_API_URL: ${{ needs.deploy_backend.outputs.service_url }}
 
@@ -187,6 +183,8 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         id: pages-config
+        with:
+          enablement: true
 
       - name: Set up Python
         if: github.event_name != 'pull_request' || github.event.action != 'closed'
