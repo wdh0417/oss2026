@@ -8,6 +8,19 @@ const resultTopic = document.querySelector("#result-topic");
 const scriptContent = document.querySelector("#script-content");
 const projectList = document.querySelector("#project-list");
 const projectCount = document.querySelector("#project-count");
+const recentSection = document.querySelector("#recent-section");
+const professionalToneOption = document.querySelector("#professional-tone-option");
+const copyButton = document.querySelector("#copy-script");
+const copyMessage = document.querySelector("#copy-message");
+const analyticsStatus = document.querySelector("#analytics-status");
+const experimentStatus = document.querySelector("#experiment-status");
+const anonymousUserIdElement = document.querySelector("#anonymous-user-id");
+
+const experimentName = "script_result_layout";
+let anonymousUserId = null;
+let featureFlags = {};
+let experimentVariant = null;
+let currentScript = null;
 
 function setConnectionStatus(message, state) {
   connectionStatus.textContent = message;
@@ -19,13 +32,34 @@ async function requestApi(path, options = {}) {
     throw new Error("프런트엔드 빌드에 백엔드 API 주소가 설정되지 않았습니다.");
   }
 
-  const response = await fetch(`${apiBaseUrl}${path}`, options);
+  const headers = new Headers(options.headers || {});
+  if (anonymousUserId) {
+    headers.set("X-ClipForge-User-ID", anonymousUserId);
+  }
+  const response = await fetch(`${apiBaseUrl}${path}`, { ...options, headers });
   const body = response.status === 204 ? null : await response.json();
   if (!response.ok) {
     const detail = body && body.detail;
     throw new Error(typeof detail === "string" ? detail : `요청 실패 (${response.status})`);
   }
   return body;
+}
+
+function getOrCreateAnonymousUserId() {
+  const storageKey = "clipforge_anonymous_user_id";
+  const storedUserId = localStorage.getItem(storageKey);
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (storedUserId && uuidPattern.test(storedUserId)) {
+    return storedUserId.toLowerCase();
+  }
+  if (!window.crypto || typeof window.crypto.randomUUID !== "function") {
+    throw new Error("이 브라우저는 안정적인 실험 사용자 ID 생성을 지원하지 않습니다.");
+  }
+
+  const userId = window.crypto.randomUUID();
+  localStorage.setItem(storageKey, userId);
+  return userId;
 }
 
 function makeElement(tag, className, text) {
@@ -50,6 +84,9 @@ function renderScript(project) {
   const script = project.script;
   resultTopic.textContent = project.topic;
   scriptContent.replaceChildren();
+  currentScript = script;
+  copyButton.hidden = !featureFlags.script_copy || !script;
+  copyMessage.textContent = "";
 
   if (!script) {
     addResultBlock(scriptContent, "상태", "이 프로젝트에는 아직 스크립트가 없습니다.");
@@ -57,8 +94,8 @@ function renderScript(project) {
     return;
   }
 
-  addResultBlock(scriptContent, "첫 문장 · Hook", script.hook);
-  addResultBlock(scriptContent, "핵심 메시지", script.core_message);
+  const hookBlock = makeResultBlock("첫 문장 · Hook", script.hook);
+  const coreMessageBlock = makeResultBlock("핵심 메시지", script.core_message);
 
   const sceneBlock = makeElement("section", "result-block");
   sceneBlock.append(makeElement("p", "result-label", "장면 구성"));
@@ -71,13 +108,25 @@ function renderScript(project) {
     scenes.append(item);
   }
   sceneBlock.append(scenes);
-  scriptContent.append(sceneBlock);
+  scriptContent.append(hookBlock);
+  if (experimentVariant === "scene_first") {
+    scriptContent.append(sceneBlock, coreMessageBlock);
+  } else {
+    scriptContent.append(coreMessageBlock, sceneBlock);
+  }
 
   addResultBlock(scriptContent, "마무리 · CTA", script.cta);
   addResultBlock(scriptContent, "게시 제목", script.title);
   addResultBlock(scriptContent, "게시 설명", script.description);
   addResultBlock(scriptContent, "해시태그", script.hashtags.join(" "), "result-text hashtags");
   resultPanel.hidden = false;
+}
+
+function makeResultBlock(label, content) {
+  const block = makeElement("section", "result-block");
+  block.append(makeElement("p", "result-label", label));
+  block.append(makeElement("p", "result-text", content));
+  return block;
 }
 
 function renderProjects(projects) {
@@ -107,8 +156,54 @@ function renderProjects(projects) {
 }
 
 async function refreshProjects() {
+  if (!featureFlags.project_history) {
+    return;
+  }
   const projects = await requestApi("/api/projects");
   renderProjects(projects);
+}
+
+function applyClientConfig(config) {
+  featureFlags = config.feature_flags;
+  experimentVariant = config.experiments[experimentName];
+  document.body.dataset.scriptLayout = experimentVariant;
+  recentSection.hidden = !featureFlags.project_history;
+  copyButton.hidden = !featureFlags.script_copy;
+  professionalToneOption.hidden = !featureFlags.professional_tone;
+  if (!featureFlags.professional_tone && projectForm.elements.tone.value === "professional") {
+    projectForm.elements.tone.value = "explanatory";
+  }
+  experimentStatus.textContent = `실험 ${experimentVariant === "classic" ? "A" : "B"}`;
+}
+
+async function trackExperimentEvent(eventType) {
+  try {
+    await requestApi("/api/analytics/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        event_id: window.crypto.randomUUID(),
+        experiment_name: experimentName,
+        variant: experimentVariant,
+        event_type: eventType,
+      }),
+    });
+    analyticsStatus.textContent = "";
+    return true;
+  } catch (error) {
+    analyticsStatus.textContent = `실험 이벤트 기록 실패: ${error.message}`;
+    return false;
+  }
+}
+
+async function trackExperimentExposure() {
+  const storageKey = `clipforge_exposure_${experimentName}_${experimentVariant}`;
+  if (localStorage.getItem(storageKey)) {
+    return;
+  }
+  if (await trackExperimentEvent("exposure")) {
+    localStorage.setItem(storageKey, "recorded");
+  }
 }
 
 projectForm.addEventListener("submit", async (event) => {
@@ -132,12 +227,37 @@ projectForm.addEventListener("submit", async (event) => {
       method: "POST",
     });
     renderScript(generated);
+    await trackExperimentEvent("conversion");
     await refreshProjects();
   } catch (error) {
     formMessage.textContent = error.message;
   } finally {
     generateButton.disabled = false;
     generateButton.querySelector("span").textContent = "스크립트 만들기";
+  }
+});
+
+copyButton.addEventListener("click", async () => {
+  if (!currentScript) {
+    return;
+  }
+  const text = [
+    currentScript.hook,
+    currentScript.core_message,
+    ...currentScript.scenes.map(
+      (scene) => `${scene.seconds}\n${scene.caption}\n${scene.visual}`,
+    ),
+    currentScript.cta,
+    currentScript.title,
+    currentScript.description,
+    currentScript.hashtags.join(" "),
+  ].join("\n\n");
+
+  try {
+    await navigator.clipboard.writeText(text);
+    copyMessage.textContent = "스크립트를 복사했습니다.";
+  } catch (error) {
+    copyMessage.textContent = `복사 실패: ${error.message}`;
   }
 });
 
@@ -152,8 +272,13 @@ async function initialize() {
 
   try {
     await requestApi("/health");
+    anonymousUserId = getOrCreateAnonymousUserId();
+    anonymousUserIdElement.textContent = anonymousUserId;
+    const config = await requestApi("/api/client-config");
+    applyClientConfig(config);
     setConnectionStatus("백엔드 연결됨", "connected");
     await refreshProjects();
+    await trackExperimentExposure();
   } catch (error) {
     setConnectionStatus("백엔드 연결 실패", "error");
     formMessage.textContent = error.message;

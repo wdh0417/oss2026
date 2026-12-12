@@ -1,4 +1,5 @@
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -47,3 +48,23 @@ class ProjectResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok"]
+
+
+ExperimentVariant = Literal["classic", "scene_first"]
+
+
+class ClientConfigResponse(BaseModel):
+    feature_flags: dict[str, bool]
+    experiments: dict[str, ExperimentVariant]
+
+
+class ExperimentEventCreate(BaseModel):
+    event_id: UUID
+    experiment_name: Literal["script_result_layout"]
+    variant: ExperimentVariant
+    event_type: Literal["exposure", "conversion"]
+
+
+class ExperimentEventResponse(BaseModel):
+    event_id: UUID
+    created: bool

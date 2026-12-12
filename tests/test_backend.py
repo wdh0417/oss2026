@@ -94,7 +94,7 @@ class BackendApiTests(unittest.TestCase):
             headers={
                 "Origin": "https://wdh0417.github.io",
                 "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type",
+                "Access-Control-Request-Headers": "content-type,x-clipforge-user-id",
             },
         )
 
@@ -102,6 +102,10 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(
             response.headers["access-control-allow-origin"],
             "https://wdh0417.github.io",
+        )
+        self.assertIn(
+            "x-clipforge-user-id",
+            response.headers["access-control-allow-headers"].lower(),
         )
 
     def test_cors_does_not_allow_unconfigured_origin(self):

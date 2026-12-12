@@ -31,4 +31,22 @@ def initialize_database(database_path: Path) -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS analytics_events (
+                event_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                experiment_name TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_analytics_events_experiment
+            ON analytics_events (experiment_name, variant, event_type)
+            """
+        )
         connection.commit()
