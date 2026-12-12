@@ -31,7 +31,7 @@ jobs:
 
       - name: Install lint tooling
         shell: bash
-        run: python -m pip install --upgrade pip ruff
+        run: python -m pip install --upgrade pip ruff -r requirements-dev.txt
 
       - name: Lint project
         shell: bash
@@ -65,14 +65,14 @@ jobs:
           root = os.getcwd()
           output = os.path.join(root, 'dist', 'release-bundle.zip')
           with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-              for folder in ('dashboard', 'tools', 'assets'):
+              for folder in ('backend', 'dashboard', 'tools', 'assets'):
                   if os.path.exists(folder):
                       for dirpath, _, filenames in os.walk(folder):
                           for filename in filenames:
                               full = os.path.join(dirpath, filename)
                               arc = os.path.relpath(full, root)
                               zf.write(full, arc)
-              for filename in ('README.md', 'metrics.yml', 'throughput.yml'):
+              for filename in ('README.md', 'metrics.yml', 'throughput.yml', 'requirements.txt', 'Dockerfile'):
                   if os.path.exists(filename):
                       zf.write(filename, filename)
           print(f'Created {output}')
@@ -85,6 +85,67 @@ jobs:
           path: dist/release-bundle.zip
           if-no-files-found: error
           retention-days: 7
+
+  node_package:
+    name: npm API client
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: packages/clipforge-api-client
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test package
+        run: npm test
+
+      - name: Verify package archive
+        run: npm pack --dry-run
+
+  dependabot_auto_merge:
+    name: Auto-merge safe Dependabot updates
+    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
+    needs:
+      - lint_and_test
+      - build
+      - node_package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Read Dependabot update type
+        id: metadata
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable squash auto-merge for patch and minor updates
+        if: contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'), steps.metadata.outputs.update-type)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.graphql(
+              `mutation EnableAutoMerge($pullRequestId: ID!) {
+                enablePullRequestAutoMerge(
+                  input: { pullRequestId: $pullRequestId, mergeMethod: SQUASH }
+                ) {
+                  pullRequest { number }
+                }
+              }`,
+              { pullRequestId: context.payload.pull_request.node_id }
+            );
 
   deploy:
     name: Deploy artifact
