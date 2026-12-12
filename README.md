@@ -107,7 +107,7 @@ docker compose up --build
 
 컨테이너는 8000번 포트에서 API를 제공하고 SQLite 데이터는 Compose 볼륨에 보존합니다.
 
-테스트와 린트는 `python -m pip install -r requirements-dev.txt` 후 `python -m unittest discover -s tests -v`와 `ruff check .`로 실행합니다.
+테스트와 린트는 `python -m pip install -r requirements-dev.txt` 후 `python -m coverage run --source=backend.app -m unittest discover -s tests -v`, `python -m coverage report --fail-under=80`, `ruff check .`로 실행합니다. CI도 backend 전체 커버리지가 80% 미만이면 실패합니다.
 
 ## 패키지·컨테이너 배포와 보안 자동화
 
