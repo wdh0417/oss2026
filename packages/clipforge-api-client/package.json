@@ -1,0 +1,27 @@
+{
+  "name": "@wdh0417/clipforge-api-client",
+  "version": "1.0.1",
+  "description": "JavaScript client for the ClipForge AI API",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wdh0417/oss2026.git",
+    "directory": "packages/clipforge-api-client"
+  },
+  "license": "MIT"
+}
